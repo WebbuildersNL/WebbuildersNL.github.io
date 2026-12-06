@@ -514,12 +514,20 @@ function renderDone(){
     box.append(list); mainEl.append(box);
   }
   const card = el("div", {class:"panel"});
-  const wa = el("a", {class:"btn wa", href:"#", target:"_blank", rel:"noopener"}, el("span", {html:ICONS.wa, style:"display:grid"}), "Verstuur via WhatsApp");
-  const note = el("p", {class:"status"});
-  const setWa = () => { const w = waText(); wa.href = "https://wa.me/" + (BUREAU.whatsapp || "") + "?text=" + encodeURIComponent(w.text);
-    note.textContent = w.full ? "WhatsApp opent met al je antwoorden in het bericht. Druk daar op verzenden." : "Je intake is te lang voor één bericht. WhatsApp opent met een samenvatting; stuur daarna het document mee (knop hieronder)."; };
-  setWa(); wa.addEventListener("click", setWa); wa.addEventListener("focus", setWa);
-  card.append(el("h3", {text:"Versturen"}), el("div", {class:"actions"}, wa), note);
+  const wa = el("a", {class:"btn wa", href:"#", rel:"noopener"}, el("span", {html:ICONS.wa, style:"display:grid"}), "Verstuur via WhatsApp");
+  const note = el("p", {class:"status", "aria-live":"polite"});
+  const nr = (BUREAU.whatsapp_weergave || BUREAU.whatsapp || "").replace(/ /g, "\u00a0");
+  let w = waText();
+  const setWa = () => { w = waText(); wa.href = "https://wa.me/" + (BUREAU.whatsapp || "") + "?text=" + encodeURIComponent(w.text);
+    note.textContent = w.full ? "WhatsApp opent met al je antwoorden in het bericht. Druk daar op verzenden." :
+      "Als je op de knop drukt, kopiëren we al je antwoorden. WhatsApp opent met een kort bericht: houd het tekstvak ingedrukt, kies Plakken en druk op verzenden."; };
+  setWa(); wa.addEventListener("focus", setWa);
+  wa.addEventListener("click", () => { setWa(); if (w.full) return;
+    /* eerst synchroon kopiëren (klaar voordat WhatsApp opent), daarna als extra de moderne manier */
+    const ok = copySync(toText()); if (!ok && navigator.clipboard) navigator.clipboard.writeText(toText()).catch(() => {});
+    note.className = "status ok"; note.textContent = "Je antwoorden zijn gekopieerd. Plak ze in WhatsApp onder het bericht (tekstvak ingedrukt houden, Plakken) en druk op verzenden. Lukt plakken niet? Gebruik Kopieer antwoorden hieronder."; });
+  card.append(el("h3", {text:"Versturen"}), el("div", {class:"actions"}, wa), note,
+    el("p", {class:"status", text:`Opent WhatsApp niet, of zie je een foutmelding? Kopieer je antwoorden met de knop hieronder en stuur ze in WhatsApp naar ${nr}.`}));
   if (unsent.length) {
     card.append(el("div", {class:"tip"},
       el("b", {text:"Stuur deze bestanden mee in hetzelfde WhatsApp-gesprek:"}),
@@ -541,8 +549,8 @@ function renderDone(){
 
   copy.addEventListener("click", async () => {
     const t = toText();
-    try { await navigator.clipboard.writeText(t); status.className = "status ok"; status.textContent = `Gekopieerd. Plak het in een WhatsApp-bericht aan ${WIE}.`; }
-    catch(e) { const ta = el("textarea", {class:"copybox", readonly:true, "aria-label":"Je antwoorden"}); ta.value = t; card.append(ta); ta.focus(); ta.select(); status.className = "status"; status.textContent = "Kopiëren lukte niet automatisch. Selecteer de tekst hieronder en kopieer hem."; }
+    if (await copyText(t)) { status.className = "status ok"; status.textContent = `Gekopieerd. Plak het in een WhatsApp-bericht aan ${WIE} (${nr}).`; }
+    else { const ta = el("textarea", {class:"copybox", readonly:true, "aria-label":"Je antwoorden"}); ta.value = t; card.append(ta); ta.focus(); ta.select(); status.className = "status"; status.textContent = "Kopiëren lukte niet automatisch. Selecteer de tekst hieronder en kopieer hem."; }
   });
   const fname = ext => `intake-${(A.b_naam || "klant").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}-${new Date().toISOString().slice(0, 10)}.${ext}`;
   async function dl(ext, data){
@@ -596,12 +604,24 @@ function toText(){
   const miss = missing(); if (miss.length) L.push(`Nog open: ${miss.map(([q]) => q.label).join("; ")}`);
   return L.join("\n").trim();
 }
+function copySync(t){
+  try { const ta = document.createElement("textarea"); ta.value = t; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.append(ta); ta.select(); ta.setSelectionRange(0, t.length); const ok = document.execCommand("copy"); ta.remove(); return ok; } catch(e) { return false; }
+}
+async function copyText(t){
+  try { await navigator.clipboard.writeText(t); return true; } catch(e) {}
+  try { const ta = document.createElement("textarea"); ta.value = t; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.append(ta); ta.select(); ta.setSelectionRange(0, t.length); const ok = document.execCommand("copy"); ta.remove(); return ok; } catch(e) { return false; }
+}
+/* Lange wa.me-links (met alle antwoorden) werken niet op elk toestel: WhatsApp toont dan "page not found".
+   Daarom gaat de volledige tekst alleen mee als die kort is; anders een kort bericht + antwoorden via het klembord. */
+const WA_MAX = 1500;
 function waText(){
   const head = `Hallo ${WIE}, hier is mijn intake voor de nieuwe website.\n\n`;
   const full = head + toText();
-  if (encodeURIComponent(full).length < 30000) return {text: full, full: true};
+  if (encodeURIComponent(full).length <= WA_MAX) return {text: full, full: true};
   const lab = id => ALLQ[id] ? fmt(ALLQ[id]) : "";
-  return {full:false, text: head + [`*Samenvatting ${A.b_naam || ""}*`, `Type: ${lab("p_type")}`, `Contact: ${A.c_naam || ""} ${A.c_tel || ""}`, `Stijl: ${lab("s_stijl")}`, `Live: ${lab("x_wanneer")}`, `Budget: ${lab("x_budget")}`, "", "Het volledige document stuur ik hierna mee."].join("\n")};
+  return {full:false, text: head + [`*${A.b_naam || "Intake"}*`, `Type: ${lab("p_type")}`, `Naam: ${A.c_naam || ""}`, `Telefoon: ${A.c_tel || ""}`, "", "Mijn antwoorden plak ik hieronder:", "", ""].join("\n")};
 }
 function toJSON(){
   const ant = {};
